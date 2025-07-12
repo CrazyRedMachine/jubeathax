@@ -23,6 +23,14 @@ This is a plugin template which just prints status messages in your terminal.
 
 Meant to be used as a reference on how to add a new plugin.
 
+#### io_hidbridge.dll
+
+- Ju Pico LED Matrix
+
+This plugin just forwards all calls as a feature report (report ID 7) to an hid device with PID 0x6a62 and VID 0x494F.
+
+Works with whowechina's [Ju Pico](https://github.com/whowechina/ju_pico) LED Matrix out of the box
+
 #### io_launchpad.dll
 
 - Launchpad MK2

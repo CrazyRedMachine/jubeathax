@@ -1,6 +1,13 @@
 plugindlls            += \
     io_launchpad \
-    io_dummy
+    io_dummy \
+    io_hidbridge
+
+srcpp_io_hidbridge      := \
+    io_hidbridge.cc
+
+ldflags_io_hidbridge    := \
+    -lsetupapi -lhid
 
 srcpp_io_dummy          := \
     io_dummy.cc

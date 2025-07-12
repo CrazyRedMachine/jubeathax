@@ -18,7 +18,7 @@ extern "C" __declspec(dllexport) uint32_t io_plugin_get_input()
 
 extern "C" __declspec(dllexport) bool io_plugin_open_input()
 {
-    return true;
+    return false;
 }
 
 extern "C" __declspec(dllexport) bool io_plugin_open_output()
@@ -39,7 +39,8 @@ extern "C" __declspec(dllexport) bool io_plugin_deinit()
 extern "C" __declspec(dllexport) bool io_plugin_board_update(uint32_t note_data, cell_state_t new_status,
                                                              void *extra_data)
 {
-    printf("RECEIVED PLUGIN BOARD UPDATE FOR NOTE %08x\n", note_data);
+	if ((new_status & PRESSED) && (new_status != INACTIVE))
+		printf("RECEIVED PLUGIN BOARD UPDATE FOR NOTE %08x (%d)\n", note_data, new_status);
 
     switch (new_status)
     {
