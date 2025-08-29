@@ -1,5 +1,6 @@
 #include <windows.h>
 #include <psapi.h>
+#include <process.h>
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -21,6 +22,38 @@ bool (*plugin_deinit)() = NULL;
 bool (*plugin_open_input)() = NULL;
 bool (*plugin_open_output)() = NULL;
 bool (*plugin_board_update)(uint32_t, cell_state_t, void *) = NULL;
+
+static unsigned int __stdcall board_update_thread_proc(void *ctx);
+static HANDLE board_update_thread;
+static bool board_update_stop_flag;
+
+static volatile uint32_t g_send_notedata;
+static volatile cell_state_t g_send_status;
+static volatile void *g_send_extradata;
+
+bool async_plugin_board_update(uint32_t note_data, cell_state_t new_status, void *extra_data)
+{
+	while (g_send_status != UNCHANGED);
+	
+	g_send_extradata = extra_data;
+	g_send_notedata = note_data;
+	g_send_status = new_status;
+	
+	return true;
+}
+
+static unsigned int __stdcall board_update_thread_proc(void *ctx)
+{
+	while (!board_update_stop_flag) {
+       if (g_send_status != UNCHANGED)
+	   {
+		plugin_board_update((uint32_t)g_send_notedata, (cell_state_t)g_send_status, (void*)g_send_extradata);
+		g_send_status = UNCHANGED;
+	   }
+	}
+	
+	return 0;
+}
 
 #pragma #region "INPUT PATCHES"
 uint32_t g_jb_input_state; // button state in jubeat (device.dll) format
@@ -234,7 +267,7 @@ __declspec(naked) void hook_first_note_display()
     __asm("and ecx, 0x0F\n");
     __asm("mov _g_first_note, ecx\n");
     __asm("sub esp, 0xC\n");
-    plugin_board_update(g_first_note, PREVIEW, NULL);
+    async_plugin_board_update(g_first_note, PREVIEW, NULL);
     __asm("add esp, 0xC\n");
     __asm("pop edx\n");
     __asm("pop ecx\n");
@@ -286,7 +319,7 @@ __declspec(naked) void hook_input_panel_trg_on()
     __asm("jmp trg_on_leave\n");
     __asm("trg_on_null_ptr:\n");
     __asm("sub esp, 0xC\n");
-    plugin_board_update(g_row * 4 + g_col, INACTIVE, NULL);
+    async_plugin_board_update(g_row * 4 + g_col, INACTIVE, NULL);
     __asm("add esp, 0xC\n");
     __asm("trg_on_leave:\n");
     __asm("pop edx");
@@ -315,7 +348,7 @@ __declspec(naked) void hook_input_panel_trg_short_on()
     __asm("jmp trg_short_on_leave\n");
     __asm("trg_short_on_null_ptr:\n");
     __asm("sub esp, 0xC\n");
-    plugin_board_update(g_row * 4 + g_col, INACTIVE, NULL);
+    async_plugin_board_update(g_row * 4 + g_col, INACTIVE, NULL);
     __asm("add esp, 0xC\n");
     __asm("trg_short_on_leave:\n");
     __asm("pop edx");
@@ -335,7 +368,7 @@ __declspec(naked) void hook_input_panel_trg_off()
     __asm("push edx\n");
 
     __asm("sub esp, 0xC\n");
-    plugin_board_update(g_latest_notedata, LONG_TRAIL_UPDATE, &(g_longratio[g_latest_notedata & 0x0F]));
+    async_plugin_board_update(g_latest_notedata, LONG_TRAIL_UPDATE, &(g_longratio[g_latest_notedata & 0x0F]));
     __asm("add esp, 0xC\n");
 
     __asm("pop edx\n");
@@ -388,7 +421,7 @@ __declspec(naked) void hook_score_add_judge()
     __asm("mov ebx, dword ptr [_g_curr_combo]\n");
     __asm("mov dword ptr [ebx], eax\n"); // updated combo
     __asm("sub esp, 0x0C\n");
-    plugin_board_update(
+    async_plugin_board_update(
         g_latest_notedata, (cell_state_t)(g_judgement_idx | PRESSED),
         (void *)g_curr_scorestruct); // g_judgement_idx coincides with states MISSED/OUTSIDE/GOOD/VERY_GOOD/PERFECT
     __asm("add esp, 0x0C\n");
@@ -429,7 +462,7 @@ __declspec(naked) void hook_button_press_tuto()
     __asm("push ecx\n");
     __asm("push edx\n");
     __asm("sub esp, 0x0C\n");
-    plugin_board_update(g_latest_notedata, (cell_state_t)(g_judgement_idx | PRESSED),
+    async_plugin_board_update(g_latest_notedata, (cell_state_t)(g_judgement_idx | PRESSED),
                         NULL); // g_judgement_idx coincides with states MISSED/OUTSIDE/GOOD/VERY_GOOD/PERFECT
     __asm("add esp, 0x0C\n");
     __asm("pop edx\n");
@@ -454,7 +487,7 @@ __declspec(naked) void hook_judgement_check()
     __asm("push edx\n");
     __asm("mov _g_judgement_idx, eax\n");
     __asm("sub esp, 0x0C\n");
-    plugin_board_update(g_latest_notedata, (cell_state_t)(g_judgement_idx), NULL);
+    async_plugin_board_update(g_latest_notedata, (cell_state_t)(g_judgement_idx), NULL);
     __asm("add esp, 0x0C\n");
     __asm("pop edx\n");
     __asm("pop ecx\n");
@@ -478,7 +511,7 @@ __declspec(naked) void hook_judgement_check_bis()
     __asm("push edx\n");
     __asm("mov _g_judgement_idx, eax\n");
     __asm("sub esp, 0x0C\n");
-    plugin_board_update(g_latest_notedata, (cell_state_t)(g_judgement_idx), NULL);
+    async_plugin_board_update(g_latest_notedata, (cell_state_t)(g_judgement_idx), NULL);
     __asm("add esp, 0x0C\n");
     __asm("pop edx\n");
     __asm("pop ecx\n");
@@ -542,14 +575,14 @@ __declspec(naked) void hook_release_long()
     g_is_released[g_longnote_data & 0x0F] = true;
     g_is_drawn[g_longnote_data & 0x0F] = false;
     __asm("sub esp, 0xC\n");
-    plugin_board_update(g_longnote_data, LONG_NOTE_RELEASE_FIRST, &(g_longratio[g_longnote_data & 0x0F]));
+    async_plugin_board_update(g_longnote_data, LONG_NOTE_RELEASE_FIRST, &(g_longratio[g_longnote_data & 0x0F]));
     __asm("add esp, 0xC\n");
     __asm("jmp end_release_long\n");
 
     __asm("send_release_long_cont:\n");
     __asm("mov _g_longnote_data, eax\n");
     __asm("sub esp, 0xC\n");
-    plugin_board_update(g_longnote_data, LONG_NOTE_RELEASE_CONT, &(g_longratio[g_longnote_data & 0x0F]));
+    async_plugin_board_update(g_longnote_data, LONG_NOTE_RELEASE_CONT, &(g_longratio[g_longnote_data & 0x0F]));
     __asm("add esp, 0xC\n");
 
     __asm("end_release_long:\n");
@@ -582,14 +615,14 @@ __declspec(naked) void hook_missed_long()
     g_is_released[g_longnote_data & 0x0F] = true;
     g_is_drawn[g_longnote_data & 0x0F] = false;
     __asm("sub esp, 0xC\n");
-    plugin_board_update(g_longnote_data, LONG_NOTE_MISS_FIRST, &(g_longratio[g_longnote_data & 0x0F]));
+    async_plugin_board_update(g_longnote_data, LONG_NOTE_MISS_FIRST, &(g_longratio[g_longnote_data & 0x0F]));
     __asm("add esp, 0xC\n");
     __asm("jmp end_missed_long\n");
 
     __asm("send_missed_long_cont:\n");
     __asm("mov _g_longnote_data, eax\n");
     __asm("sub esp, 0xC\n");
-    plugin_board_update(g_longnote_data, LONG_NOTE_MISS_CONT, &(g_longratio[g_longnote_data & 0x0F]));
+    async_plugin_board_update(g_longnote_data, LONG_NOTE_MISS_CONT, &(g_longratio[g_longnote_data & 0x0F]));
     __asm("add esp, 0xC\n");
 
     __asm("end_missed_long:\n");
@@ -627,14 +660,14 @@ __declspec(naked) void hook_draw_long()
     g_is_released[g_longnote_data & 0x0F] = false;
     g_is_drawn[g_longnote_data & 0x0F] = true;
     __asm("sub esp, 0xC\n");
-    plugin_board_update(g_longnote_data, LONG_TRAIL_DRAW_FIRST, NULL);
+    async_plugin_board_update(g_longnote_data, LONG_TRAIL_DRAW_FIRST, NULL);
     __asm("add esp, 0xC\n");
     __asm("jmp leave_send_draw\n");
 
     __asm("send_draw_cont:\n");
     __asm("mov _g_longnote_data, eax\n");
     __asm("sub esp, 0xC\n");
-    plugin_board_update(g_longnote_data, LONG_TRAIL_DRAW_CONT, NULL);
+    async_plugin_board_update(g_longnote_data, LONG_TRAIL_DRAW_CONT, NULL);
     __asm("add esp, 0xC\n");
 
     __asm("leave_send_draw:\n");
@@ -710,7 +743,7 @@ __declspec(naked) void hook_score_bonus()
     __asm("je skip_send\n");
     __asm("mov byte ptr [_g_updated_score_sent], 1\n");
     __asm("sub esp, 0x0C\n");
-    plugin_board_update(g_latest_notedata, FINAL_SCORE, (void *)&g_updated_score);
+    async_plugin_board_update(g_latest_notedata, FINAL_SCORE, (void *)&g_updated_score);
     __asm("add esp, 0x0C\n");
 
     __asm("skip_send:\n");
@@ -751,7 +784,7 @@ __declspec(naked) void hook_scoring_fc()
     __asm("push ecx\n");
     __asm("push edx\n");
     __asm("sub esp, 0xC\n");
-    plugin_board_update(0, FULL_COMBO, NULL);
+    async_plugin_board_update(0, FULL_COMBO, NULL);
     __asm("add esp, 0xC\n");
     __asm("pop edx\n");
     __asm("pop ecx\n");
@@ -771,7 +804,7 @@ __declspec(naked) void hook_scoring_exc()
     __asm("push ecx\n");
     __asm("push edx\n");
     __asm("sub esp, 0xC\n");
-    plugin_board_update(0, EXCELLENT, NULL);
+    async_plugin_board_update(0, EXCELLENT, NULL);
     __asm("add esp, 0xC\n");
     __asm("pop edx\n");
     __asm("pop ecx\n");
@@ -791,7 +824,7 @@ __declspec(naked) void hook_scoring_fc_anim()
     __asm("push ecx\n");
     __asm("push edx\n");
     __asm("sub esp, 0xC\n");
-    plugin_board_update(0, FULL_COMBO_ANIM, (void *)&g_updated_score);
+    async_plugin_board_update(0, FULL_COMBO_ANIM, (void *)&g_updated_score);
     __asm("add esp, 0xC\n");
     __asm("pop edx\n");
     __asm("pop ecx\n");
@@ -811,7 +844,7 @@ __declspec(naked) void hook_scoring_exc_anim()
     __asm("push ecx\n");
     __asm("push edx\n");
     __asm("sub esp, 0xC\n");
-    plugin_board_update(0, EXCELLENT_ANIM, (void *)&g_updated_score);
+    async_plugin_board_update(0, EXCELLENT_ANIM, (void *)&g_updated_score);
     __asm("add esp, 0xC\n");
     __asm("pop edx\n");
     __asm("pop ecx\n");
@@ -879,7 +912,7 @@ __declspec(naked) void hook_leave_result_screen()
     __asm("push ecx\n");
     __asm("push edx\n");
     __asm("sub esp, 0xC\n");
-    plugin_board_update(0, LEAVE_RESULT_SCREEN, NULL);
+    async_plugin_board_update(0, LEAVE_RESULT_SCREEN, NULL);
     __asm("add esp, 0xC\n");
     __asm("pop edx\n");
     __asm("pop ecx\n");
@@ -999,6 +1032,16 @@ bool try_open_plugin(const char *filename)
     else
     {
         LOG("\tWARNING: plugin_open_input returned false\n");
+    }
+
+    if (board_update_thread == NULL) {
+        board_update_thread = (HANDLE) _beginthreadex(
+            NULL,
+            0,
+            board_update_thread_proc,
+            NULL,
+            0,
+            NULL);
     }
 
     LOG("\tPlugin loaded succesfully\n");
